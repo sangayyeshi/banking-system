@@ -15,6 +15,8 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import com.banking.common.events.TransactionCompletedEvent;
+import com.banking.transactionservice.kafka.TransactionEventProducer;
 
 @Service
 @RequiredArgsConstructor
@@ -23,6 +25,7 @@ public class TransactionService {
     private final TransactionRepo transactionRepo;
     private final AccountClient accountClient;
     private final MessageClient messageClient;
+    private final TransactionEventProducer transactionEventProducer;
 
     // 1. Deposit / Credit
     public TransactionResponse deposit(TransactionRequest transactionRequest) {
@@ -41,9 +44,23 @@ public class TransactionService {
                 .build();
 
         Transaction saved = transactionRepo.save(transaction);
-
+        eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0c2hlcmluZ0AxMmdtYWlsLmNvbSIsImlhdCI6MTc5NjEwOTU5NSwiZXhwIjoxNzk2MTk1OTk1fQ.qXrlTK9us5xWMhWgrUXhxO9qy0AGEGQm7tJB-WRkIXk
         // Send deposit notification
-        sendDepositNotification(accountResponse, transactionRequest);
+        // Publish deposit event to Kafka
+        TransactionCompletedEvent event = TransactionCompletedEvent.builder()
+                .transactionId(saved.getId())
+                .transactionType(TransactionType.DEPOSIT.name())
+                .amount(transactionRequest.getAmount())
+                .description(transactionRequest.getDescription())
+                .createdAt(saved.getCreatedAt())
+                .recipientEmail(accountResponse.getEmail())
+                .recipientName(accountResponse.getAccountHolderName())
+                .recipientAccountNumber(accountResponse.getAccountNumber())
+                .otherPartyAccountNumber(null)
+                .balanceAfterTransaction(accountResponse.getBalance())
+                .build();
+
+        transactionEventProducer.publishTransactionEvent(event);
 
         return map(saved);
     }
