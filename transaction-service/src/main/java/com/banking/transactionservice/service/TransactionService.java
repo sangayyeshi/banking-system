@@ -44,7 +44,7 @@ public class TransactionService {
                 .build();
 
         Transaction saved = transactionRepo.save(transaction);
-        eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0c2hlcmluZ0AxMmdtYWlsLmNvbSIsImlhdCI6MTc5NjEwOTU5NSwiZXhwIjoxNzk2MTk1OTk1fQ.qXrlTK9us5xWMhWgrUXhxO9qy0AGEGQm7tJB-WRkIXk
+       // eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0c2hlcmluZ0AxMmdtYWlsLmNvbSIsImlhdCI6MTc5NjEwOTU5NSwiZXhwIjoxNzk2MTk1OTk1fQ.qXrlTK9us5xWMhWgrUXhxO9qy0AGEGQm7tJB-WRkIXk
         // Send deposit notification
         // Publish deposit event to Kafka
         TransactionCompletedEvent event = TransactionCompletedEvent.builder()

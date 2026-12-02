@@ -20,6 +20,7 @@ services:
           environment:
             KAFKA_NODE_ID: 1
             KAFKA_PROCESS_ROLES: broker,controller
+            KAFKA_LOG_DIRS: /var/lib/kafka/data
 
             KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
 
@@ -38,6 +39,8 @@ services:
             KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
             KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
             KAFKA_NUM_PARTITIONS: 3
+          volumes:
+                 - kafka_data:/var/lib/kafka/data
 
           networks:
             banking-network:
@@ -229,3 +232,4 @@ networks:
 
 volumes:
   mysql_data:
+  kafka_data:
