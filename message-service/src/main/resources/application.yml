@@ -23,3 +23,5 @@ spring:
       value-deserializer: org.springframework.kafka.support.serializer.JsonDeserializer
       properties:
         spring.json.trusted.packages: com.banking.common.events
+        spring.json.value.default.type: com.banking.common.events.TransactionCompletedEvent
+        spring.json.use.type.headers: false
