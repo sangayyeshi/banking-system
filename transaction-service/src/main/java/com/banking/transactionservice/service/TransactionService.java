@@ -1,22 +1,21 @@
+
 package com.banking.transactionservice.service;
 
 import com.banking.common.Core.AccountResponse;
+import com.banking.common.events.TransactionCompletedEvent;
 import com.banking.common.expections.InvalidTransactionException;
-import com.banking.transactionservice.dto.NotificationRequest;
 import com.banking.transactionservice.dto.TransactionRequest;
 import com.banking.transactionservice.dto.TransactionResponse;
 import com.banking.transactionservice.entity.Transaction;
 import com.banking.transactionservice.enumrate.TransactionType;
 import com.banking.transactionservice.feign.AccountClient;
-import com.banking.transactionservice.feign.MessageClient;
+import com.banking.transactionservice.kafka.TransactionEventProducer;
 import com.banking.transactionservice.repo.TransactionRepo;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import com.banking.common.events.TransactionCompletedEvent;
-import com.banking.transactionservice.kafka.TransactionEventProducer;
 
 @Service
 @RequiredArgsConstructor
@@ -24,86 +23,69 @@ public class TransactionService {
 
     private final TransactionRepo transactionRepo;
     private final AccountClient accountClient;
-    private final MessageClient messageClient;
     private final TransactionEventProducer transactionEventProducer;
 
-    // 1. Deposit / Credit
-    public TransactionResponse deposit(TransactionRequest transactionRequest) {
+    // 1. Deposit
+    public TransactionResponse deposit(TransactionRequest request) {
 
-        AccountResponse accountResponse = accountClient.credit(
-                transactionRequest.getAccountId(),
-                transactionRequest.getAmount()
+        AccountResponse account = accountClient.credit(
+                request.getAccountId(),
+                request.getAmount()
         );
 
         Transaction transaction = Transaction.builder()
-                .accountId(accountResponse.getId())
+                .accountId(account.getId())
                 .type(TransactionType.DEPOSIT)
-                .amount(transactionRequest.getAmount())
-                .description(transactionRequest.getDescription())
+                .amount(request.getAmount())
+                .description(request.getDescription())
                 .createdAt(LocalDateTime.now())
                 .build();
 
         Transaction saved = transactionRepo.save(transaction);
-       // eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0c2hlcmluZ0AxMmdtYWlsLmNvbSIsImlhdCI6MTc5NjEwOTU5NSwiZXhwIjoxNzk2MTk1OTk1fQ.qXrlTK9us5xWMhWgrUXhxO9qy0AGEGQm7tJB-WRkIXk
-        // Send deposit notification
-        // Publish deposit event to Kafka
-        TransactionCompletedEvent event = TransactionCompletedEvent.builder()
-                .transactionId(saved.getId())
-                .transactionType(TransactionType.DEPOSIT.name())
-                .amount(transactionRequest.getAmount())
-                .description(transactionRequest.getDescription())
-                .createdAt(saved.getCreatedAt())
-                .recipientEmail(accountResponse.getEmail())
-                .recipientName(accountResponse.getAccountHolderName())
-                .recipientAccountNumber(accountResponse.getAccountNumber())
-                .otherPartyAccountNumber(null)
-                .balanceAfterTransaction(accountResponse.getBalance())
-                .build();
 
-        transactionEventProducer.publishTransactionEvent(event);
+        publishEvent(saved, account, null);
 
         return map(saved);
     }
 
-    // 2. Withdraw / Debit
-    public TransactionResponse withdraw(TransactionRequest transactionRequest) {
+    // 2. Withdrawal
+    public TransactionResponse withdraw(TransactionRequest request) {
 
-        AccountResponse accountResponse = accountClient.debit(
-                transactionRequest.getAccountId(),
-                transactionRequest.getAmount()
+        AccountResponse account = accountClient.debit(
+                request.getAccountId(),
+                request.getAmount()
         );
 
         Transaction transaction = Transaction.builder()
-                .accountId(accountResponse.getId())
+                .accountId(account.getId())
                 .type(TransactionType.WITHDRAW)
-                .amount(transactionRequest.getAmount())
-                .description(transactionRequest.getDescription())
+                .amount(request.getAmount())
+                .description(request.getDescription())
                 .createdAt(LocalDateTime.now())
                 .build();
 
         Transaction saved = transactionRepo.save(transaction);
 
-        // Send withdrawal notification
-        sendWithdrawalNotification(accountResponse, transactionRequest);
+        publishEvent(saved, account, null);
 
         return map(saved);
     }
-
 
     // 3. Transfer
-    public TransactionResponse transfer(TransactionRequest transactionRequest) {
+    public TransactionResponse transfer(TransactionRequest request) {
 
-        if (transactionRequest.getReceiverAccountId() == null) {
+        if (request.getReceiverAccountId() == null) {
             throw new InvalidTransactionException(
                     "Receiver account ID is required for transfer"
             );
         }
+
         AccountResponse fromAccount = accountClient.getAccountById(
-                transactionRequest.getAccountId()
+                request.getAccountId()
         );
 
         AccountResponse toAccount = accountClient.getAccountById(
-                transactionRequest.getReceiverAccountId()
+                request.getReceiverAccountId()
         );
 
         if (fromAccount.getId().equals(toAccount.getId())) {
@@ -112,18 +94,19 @@ public class TransactionService {
             );
         }
 
-        // Debit sender
-        accountClient.debit(
+        // Debit sender and capture updated balance
+        AccountResponse senderAfterDebit = accountClient.debit(
                 fromAccount.getId(),
-                transactionRequest.getAmount()
+                request.getAmount()
         );
 
-        try {
+        AccountResponse receiverAfterCredit;
 
-            // Credit receiver
-            accountClient.credit(
+        try {
+            // Credit receiver and capture updated balance
+            receiverAfterCredit = accountClient.credit(
                     toAccount.getId(),
-                    transactionRequest.getAmount()
+                    request.getAmount()
             );
 
         } catch (Exception e) {
@@ -131,7 +114,7 @@ public class TransactionService {
             // Rollback sender debit if receiver credit fails
             accountClient.credit(
                     fromAccount.getId(),
-                    transactionRequest.getAmount()
+                    request.getAmount()
             );
 
             throw e;
@@ -142,43 +125,67 @@ public class TransactionService {
                 .accountId(fromAccount.getId())
                 .receiverAccountId(toAccount.getId())
                 .type(TransactionType.TRANSFER)
-                .amount(transactionRequest.getAmount())
-                .description(transactionRequest.getDescription())
+                .amount(request.getAmount())
+                .description(request.getDescription())
                 .createdAt(LocalDateTime.now())
                 .build();
 
         Transaction saved = transactionRepo.save(transaction);
 
-        // Send notification to sender
-        sendTransferSenderNotification(
-                fromAccount,
-                toAccount,
-                transactionRequest
+        // Publish sender notification event
+        publishEvent(
+                saved,
+                senderAfterDebit,
+                receiverAfterCredit.getAccountNumber()
         );
 
-        // Send notification to receiver
-        sendTransferReceiverNotification(
-                fromAccount,
-                toAccount,
-                transactionRequest
+        // Publish receiver notification event
+        publishEvent(
+                saved,
+                receiverAfterCredit,
+                senderAfterDebit.getAccountNumber()
         );
 
         return map(saved);
     }
 
+    // Publish transaction event to Kafka
+    private void publishEvent(
+            Transaction transaction,
+            AccountResponse recipient,
+            String otherPartyAccountNumber) {
 
+        TransactionCompletedEvent event =
+                TransactionCompletedEvent.builder()
+                        .transactionId(transaction.getId())
+                        .transactionType(transaction.getType().name())
+                        .amount(transaction.getAmount())
+                        .description(transaction.getDescription())
+                        .createdAt(transaction.getCreatedAt())
+                        .recipientEmail(recipient.getEmail())
+                        .recipientName(recipient.getAccountHolderName())
+                        .recipientAccountNumber(recipient.getAccountNumber())
+                        .otherPartyAccountNumber(otherPartyAccountNumber)
+                        .balanceAfterTransaction(recipient.getBalance())
+                        .build();
+
+        transactionEventProducer.publishTransactionEvent(event);
+    }
 
     // 4. Get transaction history by account
     public List<TransactionResponse> getTransactionsByAccountId(Long accountId) {
 
         return transactionRepo
-                .findByAccountIdOrReceiverAccountIdOrderByCreatedAtDesc(accountId, accountId)
+                .findByAccountIdOrReceiverAccountIdOrderByCreatedAtDesc(
+                        accountId,
+                        accountId
+                )
                 .stream()
                 .map(this::map)
                 .toList();
     }
 
-    // Map Transaction → TransactionResponse
+    // Map Transaction to TransactionResponse
     public TransactionResponse map(Transaction transaction) {
 
         return TransactionResponse.builder()
@@ -191,101 +198,4 @@ public class TransactionService {
                 .createdAt(transaction.getCreatedAt())
                 .build();
     }
-
-    // Deposit notification
-    private void sendDepositNotification(
-            AccountResponse account,
-            TransactionRequest request) {
-
-        NotificationRequest notificationRequest = NotificationRequest.builder()
-                .recipient(account.getEmail())
-                .subject("Deposit Successful")
-                .message(
-                        "Dear " + account.getAccountHolderName() + ",\n\n" +
-                                "Your deposit was successful.\n\n" +
-                                "Amount: " + request.getAmount() + "\n" +
-                                "Account Number: " + account.getAccountNumber() + "\n" +
-                                "Description: " + request.getDescription() + "\n" +
-                                "New Balance: " + account.getBalance() + "\n\n" +
-                                "Thank you for using our banking service."
-                )
-                .type("EMAIL")
-                .build();
-
-        messageClient.sendNotification(notificationRequest);
-    }
-
-    private void sendWithdrawalNotification(
-            AccountResponse account,
-            TransactionRequest request) {
-
-        NotificationRequest notificationRequest = NotificationRequest.builder()
-                .recipient(account.getEmail())
-                .subject("Withdrawal Successful")
-                .message(
-                        "Dear " + account.getAccountHolderName() + ",\n\n" +
-                                "Your withdrawal was successful.\n\n" +
-                                "Amount: " + request.getAmount() + "\n" +
-                                "Account Number: " + account.getAccountNumber() + "\n" +
-                                "Description: " + request.getDescription() + "\n" +
-                                "Remaining Balance: " + account.getBalance() + "\n\n" +
-                                "Thank you for using our banking service."
-                )
-                .type("EMAIL")
-                .build();
-
-        messageClient.sendNotification(notificationRequest);
-    }
-
-
-    private void sendTransferSenderNotification(
-            AccountResponse sender,
-            AccountResponse receiver,
-            TransactionRequest request) {
-
-        NotificationRequest notificationRequest = NotificationRequest.builder()
-                .recipient(sender.getEmail())
-                .subject("Transfer Successful")
-                .message(
-                        "Dear " + sender.getAccountHolderName() + ",\n\n" +
-                                "Your transfer was successful.\n\n" +
-                                "Amount: " + request.getAmount() + "\n" +
-                                "From Account: " + sender.getAccountNumber() + "\n" +
-                                "To Account: " + receiver.getAccountNumber() + "\n" +
-                                "Description: " + request.getDescription() + "\n" +
-                                "Remaining Balance: " + sender.getBalance() + "\n\n" +
-                                "Thank you for using our banking service."
-                )
-                .type("EMAIL")
-                .build();
-
-        messageClient.sendNotification(notificationRequest);
-    }
-
-
-    private void sendTransferReceiverNotification(
-            AccountResponse sender,
-            AccountResponse receiver,
-            TransactionRequest request) {
-
-        NotificationRequest notificationRequest = NotificationRequest.builder()
-                .recipient(receiver.getEmail())
-                .subject("Money Received")
-                .message(
-                        "Dear " + receiver.getAccountHolderName() + ",\n\n" +
-                                "You have received a transfer.\n\n" +
-                                "Amount: " + request.getAmount() + "\n" +
-                                "From Account: " + sender.getAccountNumber() + "\n" +
-                                "To Account: " + receiver.getAccountNumber() + "\n" +
-                                "Description: " + request.getDescription() + "\n" +
-                                "New Balance: " + receiver.getBalance() + "\n\n" +
-                                "Thank you for using our banking service."
-                )
-                .type("EMAIL")
-                .build();
-
-        messageClient.sendNotification(notificationRequest);
-    }
-
-
 }
